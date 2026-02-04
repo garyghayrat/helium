@@ -1,0 +1,69 @@
+--- a/chrome/browser/ui/tabs/tab_menu_model.cc
++++ b/chrome/browser/ui/tabs/tab_menu_model.cc
+@@ -27,7 +27,6 @@
+ #include "chrome/browser/ui/tabs/tab_menu_model_delegate.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+-#include "chrome/browser/ui/tabs/tab_utils.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"
+ #include "chrome/browser/user_education/user_education_service.h"
+@@ -268,12 +267,12 @@
+   bool will_pin = tab_strip->WillContextMenuPin(index);
+   AddItemWithStringId(
+       TabStripModel::CommandTogglePinned,
+       will_pin ? IDS_TAB_CXMENU_PIN_TAB : IDS_TAB_CXMENU_UNPIN_TAB);
+ 
+-  const bool will_mute = !AreAllSitesMuted(*tab_strip, indices);
++  const bool will_mute = tab_strip->WillContextMenuMuteSites(index);
+   AddItem(TabStripModel::CommandToggleSiteMuted,
+           will_mute ? l10n_util::GetPluralStringFUTF16(
+                           IDS_TAB_CXMENU_SOUND_MUTE_SITE, num_tabs)
+                     : l10n_util::GetPluralStringFUTF16(
+                           IDS_TAB_CXMENU_SOUND_UNMUTE_SITE, num_tabs));
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -2709,17 +2709,18 @@
+     case CommandToggleSiteMuted: {
+       base::UmaHistogramCounts1000(
+           "Tab.ContextMenu.ToggleSiteMuted.SelectedTabsCount",
+           selection_model().selected_indices().size());
+       const bool mute = WillContextMenuMuteSites(context_index);
+-      if (mute) {
+-        base::RecordAction(
+-            UserMetricsAction("SoundContentSetting.MuteBy.TabStrip"));
+-      } else {
+-        base::RecordAction(
+-            UserMetricsAction("SoundContentSetting.UnmuteBy.TabStrip"));
+-      }
+-      SetSitesMuted(GetIndicesForCommand(context_index), mute);
++      for (int tab_index : GetIndicesForCommand(context_index)) {
++        content::WebContents* contents = GetWebContentsAt(tab_index);
++        if (!contents) {
++          continue;
++        }
++        SetTabAudioMuted(contents, mute, TabMutedReason::kAudioIndicator,
++                         std::string());
++      }
+       break;
+     }
+@@ -3221,7 +3222,14 @@
+ bool TabStripModel::WillContextMenuMuteSites(int index) {
+-  return !AreAllSitesMuted(*this, GetIndicesForCommand(index));
++  std::vector<int> indices = GetIndicesForCommand(index);
++  for (int tab_index : indices) {
++    content::WebContents* contents = GetWebContentsAt(tab_index);
++    if (!contents || !contents->IsAudioMuted()) {
++      return true;
++    }
++  }
++  return false;
+ }
+--- a/chrome/browser/ui/tabs/tab_strip_model.h
++++ b/chrome/browser/ui/tabs/tab_strip_model.h
+@@ -837,7 +837,7 @@
+-  // Returns true if 'CommandToggleSiteMuted' will mute. |index| is the
+-  // index supplied to |ExecuteContextMenuCommand|.
++  // Returns true if 'CommandToggleSiteMuted' will mute the selected tabs.
++  // |index| is the index supplied to |ExecuteContextMenuCommand|.
+   bool WillContextMenuMuteSites(int index);
